@@ -1,53 +1,41 @@
 ```
 #!/bin/sh
-# HELP - Helper called indirectly by git-sdiff and/or git-log
+# HELP - Runs git diff displaying differences with sdiff(1) instead of diff(1)
 #
 # SYNOPSIS
-# * GIT_EXTERNAL_DIFF=git_sdiff git diff [GIT_SDIFF_OPTS] [--] [...]"
-# * GIT_EXTERNAL_DIFF=git_sdiff [GIT_SDIFF_OPTS="{-s|-l|...}"] git log -p [...]
+# * git sdiff [-s] [-w COLUMNS] [GIT-DIFF-ARGS]
 #
 # SEE ALSO
-# * git-sdiff - User facing command that leverages this script
+# * git_sdiff - Helper called indirectly by git diff to run sdiff(1)
 #
 # AUTHOR <ekimtaylor@gmail.com>
 
 IDENT=${0##*/}
-USAGE="Usage: git-sdiff [...] /* Calls $IDENT indirectly */"
+USAGE="Usage: $IDENT [GIT_SDIFF_OPTS] [--] [GIT-DIFF-ARGS]"
 
-# By default, Git passes the following seven arguments to the diff program:
-# path old-file old-hex old-mode new-file new-hex new-mode
+GIT_SDIFF_OPTS=""
+while true; do
+    case "$1" in
+	-h|--help) echo >&2 "$USAGE"; exit 0;;
 
-case "$1" in -h|--help) echo >&2 "$USAGE"; exit 0;; esac
-case "$#" in 7) true;; *) echo >&2 "$USAGE"; exit 2;; esac
+	# Ignore this and pass all remaining args to git diff
+	--) shift; break;;
 
-path="$1"
-oldfile="$2"
-oldhex="$3"
-oldmode="$4"
-newfile="$5"
-newhex="$6"
-newmode="$7"
+	# Explicitly intercept known -OPTION VALUE pairs:
+	# -w) GIT_SDIFF_OPTS="$GIT_SDIFF_OPTS $1 $2"; shift;;
 
-echo "************************************************************************"
-echo "$IDENT: info: $@"
-if [[ "$newfile" == "/dev/null" ]]; then
-    echo "$IDENT: info: $path: deleted"
-    # nothing more to report
-    exit 0		       # N.B. non-zero status aborts git-diff!
-elif [[ "$oldmode" != "$newmode" ]]; then
-    echo "$IDENT: info: $path: mode changed from $oldmode to $newmode"
-    # continue to display any other differences
-fi
+	# But, sdiff dies when conflicting -w COLUMNS given? See git_sdiff.
+	-w) export COLUMNS="$2"; shift;;  # override the default from stty(1)
 
-_sdiff() {
-    if [[ -z "$COLUMNS" ]]; then
-        COLUMNS=$(stty -a | perl -lne '/columns (\d+)/ and print $1');
-    fi;
-    (set -x; sdiff ${COLUMNS:+-w $COLUMNS} "$@") 2>&1
-}
+	# Accumulate all remaining -FLAGS (a -OPTION that takes no VALUE):
+	-*) GIT_SDIFF_OPTS="$GIT_SDIFF_OPTS $1";;
 
-_sdiff ${GIT_SDIFF_OPTS} "${oldfile}" "${newfile}"
+	# Not a -OPTION, pass this and all remaining args to git diff
+	*) break;;
+    esac
+    shift
+done
 
-exit 0			       # N.B. non-zero status aborts git-diff!
-
+GIT_EXTERNAL_DIFF=git_sdiff GIT_SDIFF_OPTS="$GIT_SDIFF_OPTS" git diff "$@"
+exit
 ```
