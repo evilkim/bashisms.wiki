@@ -1,55 +1,42 @@
 ```
-#!/usr/bin/perl -s
-# HELP - List @tags associated with HOST...
-#
-# DESCRIPTION
-#
-# Scans the inventory of apply @tags and prints those associated with HOST(s):
-#	TAG\tHOST[,HOST]...
-#
-# SEE ALSO
-# * apply
+#!/usr/bin/env perl
+# HELP - Run sdiff on pairs of filenames from diff -rq
+# SEE ALSO: ~/etc/init.d/sdiff.sh
+# Q: Newer diff can do -r and --side-by-side in one pass?
 
 use warnings;
 use strict;
-use vars qw($DEBUG $REVERSE);
+use File::Basename;
 
-# handle simple -s(witches)
-{
-    use vars qw($d $debug $r $reverse);	# cannot include $-VARNAME here?!
-    no strict qw(refs);
-    $DEBUG++ if ($d or $debug or ${-debug});  # allow -d, -debug, or --debug
-    $REVERSE++ if ($r or $reverse);  # allow -r or -reverse
+my $IDENT = basename($0, '.pl');
+my $USAGE = "diff -rq DIR1 DIR2 | $IDENT [SDIFF_OPTIONS]";
+
+for (@ARGV) {
+    ('-h' eq $_ or '--help' eq $_) and print($USAGE,"\n"),exit(0);
 }
 
-my (%TAGS, %HOSTS);
+my $columns = $ENV{COLUMNS} || 80;
+my $width = ($columns ? "--width=$columns" : '');
+my $pad = ($columns+1)/2-3;     # LEFT " | " RIGHT
 
-for my $HOST (@ARGV) {
-    open(TAGS, "apply -L |") or die;
-    while (<TAGS>) {
-	chomp;
-	(/^\s*([@]\S+)\s+.*\b(${HOST})\b.*/) and do {
-	    $TAGS{$1}->{$2}++;
-	    $HOSTS{$2}->{$1}++;	 # --reverse
-	    next;
-	};
-    }
-    close(TAGS);
+sub sdiff {
+    my ($left, $right) = @_;
+    #my $cr = "\\015";
+    #my @cmd = ('sdiff', $width, @ARGV, $left, $right, qw(| tr -d), $cr);
+    my @cmd = ('sdiff', $width, @ARGV, $left, $right);
+    0 == system("@cmd") or die("$IDENT: error: @cmd: $!\n");
 }
 
-END {
-    if ($REVERSE) {
-	for my $host (sort keys %HOSTS) {
-	    warn("host=[$host]\n") if $DEBUG;
-	    printf(qq(%-15s\t%s\n), $host,
-		   join(",", sort keys %{ $HOSTS{$host} }));
-	}
-    } else {
-	for my $tag (sort keys %TAGS) {
-	    warn("tag=[$tag]\n") if $DEBUG;
-	    printf(qq(%-15s\t%s\n), $tag,
-		   join(",", sort keys %{ $TAGS{$tag} }));
-	}
-    }
+my $diffs;
+while (<STDIN>) {
+    /^Files (.+) and (.+) differ/ and do {
+        my ($left,$right) = ($1, $2);
+        print("\n") if $diffs++; # blank line between diffs
+        # indicate left | right filenames using same format as sdiff
+        printf("%-*.*s | %.*s\n", $pad, $pad, $left, $pad, $right);
+        sdiff($left, $right);
+        next;
+    };
+    print;                      # pass thru Only in, etc
 }
 ```
