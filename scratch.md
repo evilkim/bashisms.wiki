@@ -1,100 +1,144 @@
 ```
-#!/usr/bin/perl -ws
-# HELP - Convert LDIF file(s) or stdin to JSON on stdout
+#!/bin/bash
+#-----------------------------------------------------------------------------#
+# HELP - Convert JSON into tab-separated columns (TSV)
+#
+USAGE="${IDENT:=${0##*/}} [OPTIONS] [JSON]"
+#
+# DESCRIPTION
+#
+# Convert JSON into tab-separated columns (TSV).
+#
+# N.B. Multi-level / complex JSON objects are not suitable. Keys should all
+# have simple integer, string, or null values.
+#
+# OPTIONS
+#
+# -h|--help	Print HELP and USAGE lines, suggest --manpage, and exit.
+#
+# --manpage	Print this message and exit.
+#
+# -d|--debug	Enable diagnostic messages.
+#
+# -q|--quiet	Disable informational messages.
+#
+# -v|--verbose	Enable extra informational messages.
+#
+# -W|--no-warnings
+#		Suppress warning messages.
+#
+# --		Required if the first non-OPTION starts with a '-'.
+#
+# --empty EMPTY
+#		Replace empty columns (missing keys) with EMPTY. The
+#		default is the null value which results in an empty
+#		column.
+#
+# -k|--keys KEYS
+# 		Comma separated list of keys (columns). Implies --no-sort.
+#
+# --no-addkeys
+#		Do not add missing keys (columns). This will result in
+#		uneven rows unless all JSON objects already have the
+#		same set of keys.
+#
+# --no-headers
+#		Do not add column headers.
+#
+# --no-sort
+# 		Do not sort output columns by keys (headers). This can
+# 		lead to confusing results unless all the same keys
+# 		exist for every JSON object and are already in the
+# 		same order.
+# 
+# --padding	Align columns by padding with spaces.
+# 
+# -r|--rotate	Rotate table so that column headers become row headers instead.
+# 
+# SEE ALSO
+# * jq
+# * txt2table
+# * json-addkeys
+# * https://stackoverflow.com/questions/30015555/\
+    # how-to-add-a-header-to-csv-export-in-jq
 
-use MIME::Base64;		# Should we decode base64 attr:: value?
-use strict;
-use vars qw($debug $d $decode);	 # optional -d|-debug and -decode switches
+#-----------------------------------------------------------------------------#
+# INIT
 
-my ($dn, %json, $attr);
+BINDIR=$(cd $(dirname $0) && pwd)
 
-sub _debug { warn("debug: file $ARGV: ",
-		  ($. ? "line $." : "at EOF"),
-		  ": @_\n") if ($debug or $d);
-}
+#-----------------------------------------------------------------------------#
+# OPTIONS
 
-while (<>) {
-    s/\s+\Z//;			# like chomp but handles \r\n too
-    
-    _debug($1) if s/^(#.*)//;	# referrals, pagination, what else?
-    # _debug($_); # TODO: Implement -verbose w/ -debug as needed
-    
-    #/^dn:\s+(.+)/ and do {
-    /^dn:\s*(.*)/i and do {
-	$json{$dn} ||= {} if (defined $dn);  # In case prev DN had no ATTRS
-	$dn = defined $1 ? $1 : "";	     # Only seen for ldapsearch -b ""
-	_debug("dn set to '$dn'");
-	next;
-    };
-    /^(\S+):\s+(.+)/ and do {
-	$attr = $1;
-	my $value = $2;
-	
-	# Double escape any reverse solidus (\) character except where
-	# it precedes a legal JSON escape sequence: \[\\/"bfnrt], or
-	# \u[0-9a-fA-F]{4}, according to http://json.org.
-	# $value =~ s{(?<!\\)\\(?![\\/"bfnrt]|u[0-9a-fA-F]{4})}{\\\\}g;
-	
-	# XXX: But, e.g. AD homeDirectory contains literal \\server\home\user
-	# that must be fully escaped? And why should / ever be escaped?
-	$value =~ s{\\(?!["bfnrt]|u[0-9a-fA-F]{4})}{\\\\}g;
-	
-	if ($attr =~ s/(.+):$/$1/) {
-	    _debug("$attr has a base64 encoded value: $value => ",
-		   MIME::Base64::decode_base64($value));
-	    if ($decode) {
-		$value = '"'.MIME::Base64::decode_base64($value).'"';
-	    } else {
-		# Instead of decoding it, make it an object. Let user decide.
-		$value = qq({ "base64": "$value" });
-	    }
-	} else {
-	    $value = qq("$value");
-	}
-	_debug("$attr set to '$value'");
-	push(@{ $json{$dn}->{$attr} }, $value);
-	next;
-    };
-    /^\s+(\S.*)/ and do {
-	# Oops, trailing continuation
-	if (exists $json{$dn}) {
-	    my @values = @{ $json{$dn}->{$attr} };
-	    _debug("appending '$1' to attr $attr of $dn");
-	    $values[$#values] .= $1;
-	    $json{$dn}->{$attr} = [ @values ];
-	} else {
-	    _debug("appending '$1' to dn $dn");
-	    $dn .= $1;
-	}
-	next;
-    };
-    # TODO: Seen from ActiveDirectory: line-wrapped comments!?!?
-    /\S/ && die("assertion failed: [$_]");
-}
+PATH="$BINDIR:$PATH"\
+    GETOPT_SHORT=rk:\
+    GETOPT_LONG=empty:,no-headers,padding,no-sort,no-addkeys,rotate,keys:\
+    source getopt.sh || exit
 
-END {
-    $. = 0;			# Flags EOF, see _debug()
-    for my $dn (sort keys %json) {
-	$dn =~ s{\\(?!["bfnrt]|u[0-9a-fA-F]{4})}{\\\\}g;
+NO_HEADERS=${GETOPT[no-headers]:-false}
 
-	# Simple formatting. Use jq to pretty-print properly.
-	# See https://stedolan.github.io/jq/.
-	print STDOUT (qq({\n\t"dn": "$dn"));
-	my @attrs;
-	for my $attr (sort keys %{ $json{$dn} }) {
-	    my @values = @{ $json{$dn}->{$attr} };
-	    if (@values > 1) {
-		push(@attrs, (qq("$attr": [\n\t\t).
-			      join(",\n\t\t", @values).
-			      "\n\t]"));
-	    } else {
-		push(@attrs, (qq("$attr": $values[0])));
-	    }
-	}
-	if (@attrs) {
-	    print STDOUT (",\n\t", join(",\n\t", @attrs), "\n");
-	}
-	print STDOUT ("\n}\n");
-    }
-}
+NO_SORT=${GETOPT[no-sort]:-false}
+NO_ADDKEYS=${GETOPT[no-addkeys]:-false}
+
+EMPTY=${GETOPT[empty]:-""}
+
+PADDING=${GETOPT[padding]:-false}
+
+ROTATE=${GETOPT[rotate]:-${GETOPT[r]:-false}}
+if $ROTATE; then ROTATE=--rotate; else ROTATE=; fi
+
+KEYS=${GETOPT[keys]:-${GETOPT[k]:-""}}
+if [[ -n $KEYS ]]; then
+    # A,B,C => [.A,.B,.C]
+    NO_SORT=true
+    #KEYS="[.${KEYS//,/,.}]"
+else
+    KEYS=.			# identity transform
+fi
+
+
+#-----------------------------------------------------------------------------#
+# FUNCTIONS
+
+:
+
+#-----------------------------------------------------------------------------#
+# main()
+
+# Found this method, but it seemed more obtuse to me:
+# '(.[0] | to_entries | map(.key)),(.[] | [.[]]) | @tsv'
+
+# Replace array of objects with one object per line.
+# Remove any keys with an embedded object or array value.
+jq -c '
+if type == "array" then .[] else . end |
+to_entries |
+[ .[] | select(.value | type != "object" and type != "array") ] |
+[ .[] | select(length > 0) ] |
+from_entries
+' $@ |
+    if $NO_ADDKEYS; then
+	cat
+    else
+	($DEBUG && set -x;
+	 json-addkeys ${GETOPT[OPTIONS]} ${EMPTY:+-null="$EMPTY"} $@)
+    fi |
+    # Sort or Reordering has to follow addkeys and precede @tsv
+    if $NO_SORT; then
+	($DEBUG && set -x; jq -c "{$KEYS}")
+    else
+	($DEBUG && set -x; jq --sort-keys .)
+    fi |
+    if $NO_HEADERS; then
+	# N.B. No issue with empty input here
+	($DEBUG && set -x; jq -s -r '.[] | map(.) | @tsv')
+    else
+	# N.B. Empty input here leads to:
+	# assertion "cb == jq_util_input_next_input_cb" failed
+	# Using '.? | ...' prevents this. (See also ifne.)
+	($DEBUG && set -x;
+	 jq -s -r\
+	    '.? | (.[0] | to_entries | map(.key)), (.[] | map(.)) | @tsv')
+    fi |
+    if $PADDING; then txt2table $ROTATE; else cat; fi
 ```
