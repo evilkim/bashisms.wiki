@@ -1,48 +1,75 @@
 ```
 #!/usr/bin/perl -ln
-# HELP - Filter for xssh --map
+# HELP - Filter for xssh --map --[s]diff
 #
 # DESCRIPTION
 #
-# Reads stdin (or @ARGV) as produced by xssh (with no --map in effect).
+# Reads stdin (or @ARGV) as produced by xssh --map.
 # Not intended for stand-alone usage.
 #
 # SEE ALSO
 # * xssh
-# * xssh-map-diff.pl
+# * xssh-map.pl
 #
-# KNOWN ISSUES
-# * Large results overwhelm the logic?
-#   Seen for COMMAND=rpm -ql pnc-ara-python3.
+# ENVIRONMENT
+# * BASE
+# * DIFF
+# * IDENT
+# * TMPDIR
 
 use warnings;
 use strict;
-use vars qw(%O $IDENT); # lines of output by host
-
+use vars qw($BASE $DEBUG $DIFF $GRP $IDENT $TMPDIR @GRP);
 use File::Basename;
 
 sub help() { exec("devops-help $IDENT"); }
 sub manpage() { exec("devops-help -v $IDENT"); }
 
 BEGIN {
-    $IDENT = basename($0);
+    $IDENT = exists $ENV{"IDENT"} ? $ENV{"IDENT"} : basename($0);  # XXX: ???
     help() if grep { ($_ eq "-h") or ($_ eq "--help") } @ARGV;
     manpage() if grep { ($_ eq "--manpage") } @ARGV;
+    $BASE = exists $ENV{"BASE"} ? $ENV{"BASE"} : "1";
+    $DEBUG = exists $ENV{"DEBUG"} ? $ENV{"DEBUG"} : "false";
+    $DIFF = exists $ENV{"DIFF"} ? $ENV{"DIFF"} : "diff";
+    $TMPDIR = exists $ENV{"TMPDIR"} ? $ENV{"TMPDIR"} : "/tmp";
+    warn("$IDENT: info: BASE=$BASE DIFF=$DIFF TMPDIR=$TMPDIR\n")
+	if (${DEBUG} =~ /true/);
+    $BASE = int($BASE) or
+	die(sprintf("%s: error: BASE (%s) out of range\n", $IDENT, $BASE));
 }
 
-my ($h, $o) = split(/\t/, $_, 2);
-push(@{ $O{$h} ||= [] }, $o);
+/^\@(GRP\d+)/ and do {
+    close(GRP) if defined $GRP;
+    $GRP = "${TMPDIR}/$1";
+    push(@GRP, $GRP);
+    open(GRP, "> $GRP") or die("${IDENT}: error: cannot open $GRP\n");
+    print GRP for split(/[\s,]/, $_);  # expose all hosts in group
+    next;
+};
+
+print GRP if defined $GRP;
 
 END {
-    my %H; # hosts grouped by matching lines of output
-    for my $h (sort keys %O) {
-        $o = join("\n", @{ $O{$h} ||= [] });  # N.B. Can overflow!
-	push(@{ $H{$o} ||= [] }, $h);
-    }	
-    my $G = "GRP001";
-    for $o (sort keys %H) {
-        print "\n".q(@).($G++)."\t".join(",",@{ $H{$o} })." #".scalar(@{ $H{$o} });  # host group...
-	print $o;		# ...mapped to matching output
+    if (@GRP) {
+	print GRP "" if (@GRP > 1);  # normalize w/r/t preceding groups
+	close(GRP);
+        if (@GRP > 1) {
+	    if ($BASE > @GRP) {
+		$BASE = @GRP;
+		warn(sprintf("%s: warn: only %d groups, --base reset to %d\n",
+			     ${IDENT}, scalar(@GRP), $BASE));
+	    }
+	    my $base = splice(@GRP, ($BASE - 1), 1);
+	    for my $file2 (@GRP) {
+		system("${DIFF} $base $file2");
+	    }
+	} else {
+	    warn(sprintf("%s: warn: only one group\n", ${IDENT}));
+	    system("cat $GRP[0]") if @GRP;
+	}
+    } else {
+	warn(sprintf("%s: warn: no groups?\n", ${IDENT}));
     }
-}
+};
 ```
