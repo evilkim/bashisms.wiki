@@ -1,119 +1,146 @@
 ```
-#!/usr/bin/perl -s
-# HELP - Implement ACTION for devops-vault. 
-# ACTION ::= 'get' UPN | 'set' UPN PASSWORD | 'forget' UPN
-# UPN ::= LOGIN ('@' DOMAIN)? | LOGIN? '@' DOMAIN
-# LOGIN		/* Default: $ENV{USER} */
-# DOMAIN	/* Default: 'default' */
+#!/usr/bin/perl
 
 use warnings;
 use strict;
-use vars qw($debug $quiet);
+
+use Net::Ping;
 use File::Basename;
 
-#-----------------------------------------------------------------------------#
-# INIT
+my $IDENT = basename($0);
+my $USAGE = "Usage: $IDENT METHOD HOST...\n".
+    "Where:\n".
+    "\tMETHOD := icmp | tcp PORTS | syn PORTS\n".
+    "\tPORTS := PORT[,PORT]...\n";
 
-my $IDENT = ($ENV{IDENT} || basename($0, '.pl'));
-my $USAGE = "Usage: $IDENT [-debug] [-quiet] ACTION UPN [PASSWORD]";
+my $TIMEOUT = 7;		# (5 is the default)
 
-#-----------------------------------------------------------------------------#
-# FUNCTIONS
+my $STATUS = 0;		     # 0 => EX_OK (PASS), 1 => EX_ERROR (FAIL)
 
-sub log_debug(@) { warn("$IDENT: debug: @_\n") if $debug; }
-sub log_info(@) { warn("$IDENT: info: @_\n") unless $quiet; }
-sub log_error(@) { warn("$IDENT: error: @_\n"); }
-sub log_usage(;@) {
-    log_error(@_) if @_;
-    warn("$USAGE\n");
-    exit(2);
-}
-
-#-----------------------------------------------------------------------------#
-# main()
-
-# Positional ARGS
-my $ACTION = shift @ARGV or log_usage("Missing ACTION");
-my $UPN = shift @ARGV or log_usage("Missing UPN");
-my $PASSWORD;			# set password
-
-my ($GET, $SET, $FORGET);
-if ($ACTION eq 'get') {
-    $GET++;
-} elsif ($ACTION eq 'forget') {
-    $FORGET++;
-} elsif ($ACTION eq 'set') {
-    $SET++;
-    $PASSWORD = shift @ARGV or log_usage("Missing PASSWORD");
-} else {
-    log_usage("Invalid ACTION: $ACTION");
-}
-
-my ($DOMAIN, $LOGIN) = ('default', $ENV{USER});
-$DOMAIN = "machine ${1}" if ($UPN =~ s/[@](.+)//);
-$LOGIN = $UPN if length($UPN);
-$LOGIN = "login ${UPN}";
-log_debug("DOMAIN=[$DOMAIN] LOGIN=[${LOGIN}]");
-
-my $STATUS = ($GET ? 1 : 0);
-
-if ($SET and ($DOMAIN ne 'default')) {
-    # Keep non-default domain entries at top
-    log_debug("line 0: $ACTION: ${DOMAIN} ${LOGIN} password [...]");
-    print STDOUT ("${DOMAIN} ${LOGIN} password ${PASSWORD}\n");
-}
-
-while (<>) {
-    chomp;
-    # Remove leading, trailing, squeeze remaining, whitespace
-    # XXX: No whitespace permitted in passwords?
-    s/^\s+//; s/\s+\z//; s/\s+/ /g;
-    # Capture and sanitize current line for diagnostics
-    my $sanitized = $_;
-    $sanitized =~ s/( password) .+/${1} [..]/;
-    # Handle matched / unmatched entries
-    if (/^((default|${DOMAIN}) ${LOGIN} password) (.+)/i) {
-	my ($matched, $domain, $password) = ($1, $2, $3);
-	if ($GET) {
-	    $STATUS = 0;
-	    log_debug("line $.: $ACTION: MATCHED: ${sanitized}");
-	    print STDOUT ("${password}\n");
-	    last;
-	} elsif ($SET) {
-	    if ($domain eq 'default') {
-		log_debug("line $.: $ACTION: UNMATCHED: PASSTHRU: ",
-			  ${sanitized});
-		print STDOUT ("$_\n");  # pass thru matched default entry
+sub icmp_method(@) {
+    my (@hosts) = (@_);
+    my $method = "icmp";
+    my $ping = eval { Net::Ping->new($method, $TIMEOUT); };
+    if ($@) {
+	# Administrator 
+	(my $diag = $@) =~ s/ at .*? line \d+.\Z//;
+	die("$IDENT: fatal: $diag\n");
+    }
+    for my $host (@hosts) {
+	# If the hostname cannot be found or there is a problem with the IP
+	# number, the success flag returned will be undef. Otherwise, the
+	# success flag will be 1 if the host is reachable and 0 if it is not
+	my ($status, $rtt, $ip) = $ping->ping($host);
+	if (defined $status) {
+	    if ($status) {
+		print "$method\t$host\t$ip\tACK\t$rtt\n";
 	    } else {
-		log_debug("line $.: $ACTION: UNMATCHED: REPLACED: ",
-			  ${sanitized});
-		next;		# replacematched non-default entry
+		print "$method\t$host\t$ip\tNAK\t$rtt\n";
+		$STATUS = 1;
 	    }
-	} elsif ($FORGET) {
-	    # Don't forget default entry unless explicitly matched
-	    if ($domain eq $DOMAIN) {
-		log_debug("line $.: $ACTION: MATCHED: SKIPPED: ${sanitized}");
-		next;		# skip explicit default
-	    } else {
-		log_debug("line $.: $ACTION: MATCHED: PASSTHRU: ${sanitized}");
-		print STDOUT ("$_\n") ;  # pass thru non-explicit default
-	    }
-	}
-    } else {
-	if ($SET or $FORGET) {
-	    log_debug("line $.: $ACTION: UNNMATCHED: PASSTHRU: $sanitized");
-	    print STDOUT ("$_\n") ;  # pass thru unmatched
 	} else {
-	    log_debug("line $.: $ACTION: UNNMATCHED: IGNORED: $sanitized");
+	    print "$method\t$host\t$ip\tERROR\t$rtt\n";
 	}
     }
+    $ping->close();
 }
 
-if ($SET and ($DOMAIN eq 'default')) {
-    # Keep default domain entries at end
-    my $line = ($. + 1);
-    log_debug("line $line: $ACTION: ${DOMAIN} ${LOGIN} password [...]");
-    print STDOUT ("${DOMAIN} ${LOGIN} password ${PASSWORD}\n");
+sub port_number($$) {
+    # Validate proto/port. Convert port name to number as needed.
+    my ($proto, $port) = @_;
+    my $result;
+    if ($port =~ /\D/) {
+	$result = getservbyname($port, $proto) or
+	    die("$IDENT: error: Invalid PORT=$port\n$USAGE");
+    } else {
+	$result = $port;	# no-op, already numeric
+    }
+    return $result;
+}
+
+sub tcp_method($@) {
+    my ($port, @hosts) = (@_);
+    my $method = my $proto = "tcp";
+    my $ping = Net::Ping->new($method, $TIMEOUT);
+    $ping->port_number(port_number($proto, $port));
+    $ping->service_check(1);	# require 3-way handshake for ACK
+    $ping->hires(0);		# Avoid Time::Hires, not installed by default
+    for my $host (@hosts) {
+	# If the hostname cannot be found or there is a problem with the IP
+	# number, the success flag returned will be undef. Otherwise, the
+	# success flag will be 1 if the host is reachable and 0 if it is not
+	my ($status, $rtt, $ip) = $ping->ping($host);
+	$rtt = "undef" unless defined $rtt;
+	$ip = "undef" unless defined $ip;
+	if (defined $status) {
+	    if ($status) {
+		print "$method\t$host:$port\t$ip\tACK\t$rtt\n";
+	    } else {
+		print "$method\t$host:$port\t$ip\tNAK\t$rtt\n";
+		$STATUS = 1;
+	    }
+	} else {
+	    print "$method\t$host:$port\t$ip\tERROR\t$rtt\n";
+	}
+    }
+    $ping->close();
+}
+
+sub syn_method($@) {
+    my ($port, @hosts) = (@_);
+    my $method = "syn";		# asynchronous pings/responses for speed
+    my $proto = "tcp";
+    my $ping = Net::Ping->new($method, $TIMEOUT);
+    $ping->port_number(port_number($proto, $port));
+    $ping->service_check(1);	# require 3-way handshake (>SYN,<SYN+ACK,>ACK)
+    $ping->hires(0);		# Avoid Time::Hires, not installed by default
+    my %nak;
+    for my $host (@hosts) {
+	my ($status, $rtt, $ip) = $ping->ping($host);
+	$rtt = "undef" unless defined $rtt;
+	$ip = "undef" unless defined $ip;
+	$nak{$host} = $ip;	# mark it failed until known otherwise
+	if (defined $status and $status) {
+	    ;			# Wait for SYN/ACK ...
+	} else {
+	    $status = "undef" unless defined $status;
+	    warn("$IDENT: debug: host=$host status=$status rtt=$rtt ip=$ip\n");
+	}
+    }
+    while (my ($host, $rtt, $ip) = $ping->ack) {	# Reply ACK to SYN/ACK
+	$rtt = "undef" unless defined $rtt;
+	$ip = "undef" unless defined $ip;
+	print "$method\t$host:$port\t$ip\tACK\t$rtt\n";
+	delete $nak{$host};	# not failed
+    }
+    for my $host (sort keys %nak) {
+	my $ip = $nak{$host};
+	my $reason = $ping->nack($host);
+	$reason = "ERROR" unless defined $reason;
+	print ("$method\t$host:$port\t$ip\tNAK\t",$reason,"\n");
+	$STATUS = 1;
+    }
+    $ping->close();
+}
+
+# main()
+
+do { print $USAGE; exit(0); } if ($ARGV[0] =~ /^-h|--(help|manpage)\Z/);
+
+my $METHOD = shift @ARGV or do {
+    warn("$IDENT: error: Missing METHOD\n$USAGE");
+    exit(2);
+};
+
+print "METHOD\tHOSTNAME:PORT\tIP-ADDRESS\tSTATUS\tRTT|DIAGNOSTIC\n";
+
+for ($METHOD) {
+    ($_ eq "icmp") and do { icmp_method(@ARGV); last; };
+    my $ports = shift @ARGV or die("$IDENT: error: Missing PORTS\n$USAGE");
+    my @ports = split(/,/, $ports);
+    ($_ eq "tcp") and do { tcp_method($_, @ARGV) for @ports; last; };
+    ($_ eq "syn") and do { syn_method($_, @ARGV) for @ports; last; };
+    die("$IDENT: error: Invalid METHOD=$_\n$USAGE");
 }
 
 exit($STATUS);
